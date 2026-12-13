@@ -1259,6 +1259,127 @@
       showToast('Cobro registrado — contador en 0 días');
     }
 
+    async function listStoreObjectPaths(prefix) {
+      const paths = [];
+      const visited = new Set();
+
+      async function listFolder(folderPrefix) {
+        if (visited.has(folderPrefix)) return;
+        visited.add(folderPrefix);
+
+        let offset = 0;
+        const limit = 1000;
+        while (true) {
+          const response = await fetch(`${SUPABASE_URL}/storage/v1/object/list/${STORAGE_BUCKET}`, {
+            method: 'POST',
+            headers: {
+              'apikey': SUPABASE_KEY,
+              'Authorization': `Bearer ${SUPABASE_KEY}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              prefix: folderPrefix,
+              limit,
+              offset,
+              sortBy: { column: 'name', order: 'asc' }
+            })
+          });
+          if (!response.ok) throw new Error(`Error HTTP ${response.status} al listar archivos`);
+
+          const entries = await response.json();
+          if (!Array.isArray(entries)) throw new Error('Respuesta inválida al listar archivos');
+
+          for (const entry of entries) {
+            if (!entry || !entry.name) continue;
+            const path = `${folderPrefix}${entry.name}`;
+            if (entry.id == null) {
+              await listFolder(`${path}/`);
+            } else {
+              paths.push(path);
+            }
+          }
+
+          if (entries.length < limit) break;
+          offset += limit;
+        }
+      }
+
+      await listFolder(prefix);
+      return paths;
+    }
+
+    async function deleteStoreFromCloud(button) {
+      const { storeSlug: slug, storeName: name } = button.dataset;
+      if (!/^[a-z0-9-]+$/.test(slug || '')) {
+        showToast('El identificador de la tienda no es válido', true);
+        return;
+      }
+      if (!window.confirm(`¿Eliminar la tienda "${name}" (${slug}) y sus archivos? Esta acción no se puede deshacer.`)) return;
+
+      button.disabled = true;
+      button.textContent = 'Eliminando...';
+      try {
+        const indexResponse = await fetch(`${getPublicFileUrl(STORES_INDEX_PATH)}?t=${Date.now()}`);
+        let remoteStores = [];
+        if (indexResponse.ok) {
+          remoteStores = await indexResponse.json();
+          if (!Array.isArray(remoteStores)) throw new Error('El índice de tiendas no tiene un formato válido');
+        } else if (indexResponse.status !== 404) {
+          throw new Error(`Error HTTP ${indexResponse.status} al leer el índice`);
+        }
+
+        const updatedStores = remoteStores.filter(item => item && item.slug !== slug);
+        await uploadJsonToBucket(STORES_INDEX_PATH, updatedStores);
+
+        localStorage.setItem(
+          'creator_stores_list',
+          JSON.stringify(allCloudStores.filter(item => item.slug !== slug))
+        );
+        allCloudStores = allCloudStores.filter(item => item.slug !== slug);
+        filterCreatorStores();
+
+        let cleanupError = null;
+        let filePaths = [getCatalogJsonPath(slug)];
+        try {
+          filePaths = [...new Set([...filePaths, ...await listStoreObjectPaths(`tiendas/${slug}/`)])];
+        } catch (err) {
+          cleanupError = err;
+        }
+
+        try {
+          for (let i = 0; i < filePaths.length; i += 100) {
+            const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${STORAGE_BUCKET}`, {
+              method: 'DELETE',
+              headers: {
+                'apikey': SUPABASE_KEY,
+                'Authorization': `Bearer ${SUPABASE_KEY}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({ prefixes: filePaths.slice(i, i + 100) })
+            });
+            if (!response.ok) throw new Error(`Error HTTP ${response.status} al borrar archivos`);
+          }
+        } catch (err) {
+          cleanupError = err;
+        }
+
+        if (cleanupError) {
+          console.error('La tienda se quitó del índice, pero no se pudieron borrar todos sus archivos:', cleanupError);
+          showToast('Tienda retirada del índice; hubo un error al borrar sus archivos', true);
+        } else {
+          showToast('Tienda y archivos eliminados correctamente');
+        }
+      } catch (err) {
+        console.error('No se pudo eliminar la tienda:', err);
+        showToast('No se pudo eliminar la tienda: ' + err.message, true);
+      } finally {
+        if (button.isConnected) {
+          button.disabled = false;
+          button.textContent = 'Eliminar tienda';
+        }
+      }
+    }
+
     function renderCreatorStoresList(stores) {
       const countEl = document.getElementById('cloud-stores-count');
       const emptyEl = document.getElementById('cloud-stores-empty');
@@ -1302,6 +1423,11 @@
               <button type="button" onclick="markStoreAsPaid('${escapeHtml(item.slug)}')"
                 class="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100">
                 Marcar Cobrado
+              </button>
+              <button type="button" data-store-slug="${escapeHtml(item.slug)}" data-store-name="${safeName}"
+                onclick="deleteStoreFromCloud(this)"
+                class="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 transition hover:bg-rose-100">
+                Eliminar tienda
               </button>
               <button type="button" onclick="copyRawText('${ownerLink}', 'Enlace de dueña copiado')"
                 class="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-charcoal transition hover:bg-stone-100">
