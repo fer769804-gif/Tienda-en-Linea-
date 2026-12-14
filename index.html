@@ -746,14 +746,16 @@
 
     async function loadStoreFromCloud(slug) {
       const indexRes = await fetch(`${getPublicFileUrl(STORES_INDEX_PATH)}?t=${Date.now()}`);
-      if (indexRes.ok) {
-        const index = await indexRes.json();
-        if (!Array.isArray(index)) throw new Error('El índice de tiendas no tiene un formato válido');
-        if (!index.some(item => item && item.slug === slug)) {
-          throw new Error('La tienda no existe o fue eliminada');
-        }
-      } else if (indexRes.status !== 404) {
-        throw new Error(`Error HTTP ${indexRes.status} al verificar la tienda`);
+      if (!indexRes.ok) {
+        throw new Error(indexRes.status === 404
+          ? 'La tienda no existe o fue eliminada'
+          : `Error HTTP ${indexRes.status} al verificar la tienda`);
+      }
+
+      const index = await indexRes.json();
+      if (!Array.isArray(index)) throw new Error('El índice de tiendas no tiene un formato válido');
+      if (!index.some(item => item && item.slug === slug)) {
+        throw new Error('La tienda no existe o fue eliminada');
       }
 
       const url = `${getPublicFileUrl(getCatalogJsonPath(slug))}?t=${Date.now()}`;
